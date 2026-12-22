@@ -32,6 +32,9 @@ class MoscowOpenDataApiError(Exception):
 
 class MoscowOpenDataApiAuthError(MoscowOpenDataApiError):
     """API authentication failed."""
+    
+class MoscowOpenDataApiServerError(MoscowOpenDataApiError):
+    """Raised when the API returns a 5xx server error."""
 
 class MoscowOpenDataApiClient:
     def __init__(self, session: aiohttp.ClientSession, api_key: str) -> None:
@@ -44,21 +47,36 @@ class MoscowOpenDataApiClient:
         if response.status in (401, 403):
             raise MoscowOpenDataApiAuthError(f"API key was rejected (response code {response.status})")
 
+        if response.status >= 500:
+            raise MoscowOpenDataApiServerError(f"Server error HTTP {response.status}")
+
         if response.status >= 400:
             raise MoscowOpenDataApiError(f"API returned HTTP {response.status}")
 
-    async def _make_request(self, dataset_id: str, filter_query: str) -> list:
+    async def _make_request(self, dataset_id: str, filter_query: str, retries: int = 3) -> list:
         url = f"{self._base_url}/{dataset_id}/rows?api_key={self._api_key}&$filter={quote(filter_query)}"
-        try:
-            async with async_timeout.timeout(10):
-                async with self._session.get(url) as response:
-                    _LOGGER.debug(f"Request for dataset {dataset_id} done with response code {response.status}")
-                    self._check_response_status_code(response)
-                    return await response.json()
-        except asyncio.TimeoutError as err:
-            raise MoscowOpenDataApiError("Request timed out") from err
-        except aiohttp.ClientError as err:
-            raise MoscowOpenDataApiError("Network error") from err
+        for attempt in range(retries):
+            try:
+                _LOGGER.debug(f"Querying dataset {dataset_id} with filter {filter_query}, attempt {attempt}")
+                async with async_timeout.timeout(30):
+                    async with self._session.get(url) as response:
+                        _LOGGER.debug(f"Request for dataset {dataset_id} done with response code {response.status}")
+                        self._check_response_status_code(response)
+                        return await response.json()
+            except asyncio.TimeoutError as err:
+                if attempt >= retries:
+                  raise MoscowOpenDataApiError("Request timed out") from err
+                _LOGGER.debug(f"Request timed out. Will retry...")
+                await asyncio.sleep(2)
+            except aiohttp.ClientError as err:
+                if attempt >= retries:
+                  raise MoscowOpenDataApiError("Network error") from err
+                _LOGGER.debug(f"Request failed due to network error. Will retry...")
+                await asyncio.sleep(2)
+            except MoscowOpenDataApiServerError as err:
+                if attempt >= retries:
+                    raise
+                await asyncio.sleep(2)
 
     async def check_key(self) -> None:
         filter_str = f"route_short_name eq '0'"
@@ -117,7 +135,7 @@ class MoscowOpenDataApiClient:
 
     async def get_timetable(self, stop_id: str, route_id: str, active_services: list[str]) -> list[BusArrival]:
 
-        timetable_data = await self._make_request("60661", f"stop_id eq {stop_id}")
+        timetable_data = await self._make_request("60661", f"stop_id eq {stop_id} and trip_id eq '{route_id}'")
 
         arrivals = []
         prefix = f"{route_id}_"

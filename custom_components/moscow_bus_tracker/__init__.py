@@ -12,7 +12,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     session = async_get_clientsession(hass)
     api_key = entry.data[CONF_API_KEY]
 
-    entry.runtime_data = MoscowOpenDataApiClient(session, api_key)
+    api_client = MoscowOpenDataApiClient(session, api_key)
+    await api_client.check_key()
+
+    entry.runtime_data = api_client
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True

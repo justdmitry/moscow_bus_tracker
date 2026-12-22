@@ -27,23 +27,23 @@ async def async_setup_entry(
     newday_shift_interval = entry.options.get(CONF_NEWDAY_SHIFT, DEFAULT_NEWDAY_SHIFT_MINUTES)
     update_interval = entry.options.get(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL_MINUTES)
 
+    coordinator = BusTrackerCoordinator(
+        hass,
+        api_client,
+        timedelta(minutes=update_interval),
+        timedelta(minutes=newday_shift_interval),
+    )
+
     for subentry in entry.subentries.values():
-        coordinator = BusTrackerCoordinator(
-            hass,
-            api_client,
-            timedelta(minutes=update_interval),
-            timedelta(minutes=newday_shift_interval),
-            subentry.data[CONF_ROUTE_ID],
-            subentry.data[CONF_STOP_ID],
-        )
-
-        await coordinator.async_config_entry_first_refresh()
-
+        coordinator.add(subentry.data[CONF_ROUTE_ID], subentry.data[CONF_STOP_ID])
         entities.append(BusArrivalSensor(
             coordinator,
             entry,
             subentry,
         ))
+
+    #await coordinator.async_config_entry_first_refresh()
+    hass.async_create_task(coordinator.async_refresh())
 
     async_add_entities(entities)
 
@@ -130,7 +130,11 @@ class BusArrivalSensor(CoordinatorEntity, SensorEntity):
         }
 
     def _get_filtered_arrivals(self) -> tuple[list, bool, bool]:
-        all_arrivals = self.coordinator.data
+        data = self.coordinator.data
+        if data is None:
+            return [], False, False
+        
+        all_arrivals = data[self._route_id][self._stop_id]
         if not all_arrivals:
             return [], False, False
 
